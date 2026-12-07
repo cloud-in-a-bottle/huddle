@@ -33,6 +33,10 @@ def test_dashboard_and_api_are_owner_only(stack: OpenhostStack) -> None:
     r = stack.owner_session.get(f"{stack.url}/")
     assert r.status_code == 200
     assert "Create room" in r.text
+    r = stack.owner_session.get(f"{stack.url}/recordings")
+    assert r.status_code == 200
+    assert "recordings.js" in r.text
+    assert httpx.get(f"{stack.url}/recordings", follow_redirects=False).status_code in (302, 303, 307, 401, 403)
 
 
 def test_guest_link_flow(stack: OpenhostStack) -> None:

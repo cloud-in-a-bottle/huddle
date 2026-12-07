@@ -181,6 +181,10 @@ label.field { display: block; margin: 12px 0 4px; color: var(--muted); font-size
 /* ---------- admin ---------- */
 .admin { max-width: 1000px; margin: 0 auto; padding: 24px 16px 64px; }
 .admin h1 { font-size: 24px; margin: 0 0 4px; }
+.tabs { display: flex; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+.tabs a { padding: 10px 14px; color: var(--muted); text-decoration: none; font-weight: 600; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs a:hover { color: var(--text); }
+.tabs a[aria-current=page] { color: var(--text); border-bottom-color: var(--accent); }
 .admin h2 { font-size: 18px; margin: 32px 0 12px; }
 .admin .sub { color: var(--muted); margin: 0 0 20px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 12px; }
@@ -192,9 +196,6 @@ label.field { display: block; margin: 12px 0 4px; color: var(--muted); font-size
 .link-box { display: flex; gap: 8px; margin-top: 10px; }
 .link-box input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
 .toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; cursor: pointer; }
-.tracks { margin: 10px 0 0; padding: 0; list-style: none; font-size: 13px; }
-.tracks li { display: flex; gap: 10px; padding: 4px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
-.tracks li .grow { flex: 1; min-width: 180px; }
 .muted { color: var(--muted); }
 .empty { color: var(--muted); padding: 12px 0; }
 

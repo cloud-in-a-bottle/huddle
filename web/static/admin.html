@@ -9,8 +9,8 @@
 </head>
 <body>
   <main class="admin">
-    <h1>Huddle</h1>
-    <p class="sub">Create a room, share its link. Anyone with the link can join; rotate it to cut off old links.</p>
+    <nav class="tabs"><a href="/" aria-current="page">Rooms</a><a href="/recordings">Recordings</a></nav>
+    <p class="sub">Create a room, share its link. Anyone with the link can join; "New link" cuts off the old one.</p>
 
     <form class="card row" id="create-form">
       <input type="text" id="new-name" class="grow" placeholder="Room name, e.g. Weekly sync" maxlength="80" required>
@@ -19,10 +19,6 @@
     </form>
 
     <div id="rooms"></div>
-
-    <h2>Recordings</h2>
-    <p class="sub">Each participant's audio, camera and screen share is saved as its own WebM file, untouched. <code>manifest.json</code> gives each file's start offset so they can be lined up later.</p>
-    <div id="recordings"></div>
   </main>
 </body>
 </html>
