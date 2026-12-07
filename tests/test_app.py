@@ -168,6 +168,16 @@ def test_call_and_recording(stack: OpenhostStack, browser: Browser) -> None:
     wait_for(lambda: playing_videos(bob) == 1, 20, "bob to see alice leave")
 
 
+def media_state(page: Page) -> Any:
+    """Each media element's playback state, for failure messages."""
+    return page.evaluate(
+        """[...document.querySelectorAll('video, audio')].map(m => ({
+            src: m.src.split('/').pop(), hidden: m.hidden, paused: m.paused, t: m.currentTime.toFixed(2),
+            ready: m.readyState, net: m.networkState, err: m.error && m.error.message, dur: m.duration,
+        }))"""
+    )
+
+
 def send_chat(page: Page, text: str) -> None:
     if page.locator("#chat").is_hidden():
         page.click("#btn-chat")
@@ -233,11 +243,16 @@ def test_recording_viewer_chat_and_share_link(stack: OpenhostStack, browser: Bro
     viewer.goto(f"{stack.url}/r/{secret}")
     expect(viewer.locator("#title")).to_have_text("Viewer test")
     viewer.click("#play")
-    wait_for(
-        lambda: viewer.evaluate("[...document.querySelectorAll('video')].some(v => !v.hidden && v.currentTime > 1)"),
-        20,
-        "playback to advance",
-    )
+    try:
+        wait_for(
+            lambda: viewer.evaluate(
+                "[...document.querySelectorAll('video')].some(v => !v.hidden && v.currentTime > 1)"
+            ),
+            20,
+            "playback to advance",
+        )
+    except AssertionError as e:
+        raise AssertionError(f"{e}; media: {media_state(viewer)}; clock: {viewer.inner_text('#time')}") from None
     duration = viewer.evaluate("Math.max(...[...document.querySelectorAll('video')].map(v => v.duration))")
     assert 4 < duration < 60, f"video duration {duration} (a missing Duration element shows as Infinity or ~0)"
     viewer.evaluate(
