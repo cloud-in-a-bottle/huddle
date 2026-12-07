@@ -15,6 +15,7 @@ const apiURL = shared
 
 const HARD_DRIFT = 0.3;  // seconds: beyond this, seek
 const SOFT_DRIFT = 0.04; // seconds: beyond this, adjust playbackRate
+const MAX_WAIT = 5000;   // ms: stop holding playback for a track that will not load
 
 let total = 0;           // seconds
 let media = [];          // {track, el, start, end, tile?}
@@ -177,9 +178,13 @@ function loop() {
       if (!m.el.paused) m.el.pause();
       if (Math.abs(m.el.currentTime - local) > SOFT_DRIFT && !m.el.seeking) m.el.currentTime = local;
     }
-    // Near its end a track has no "future data" to report, which is not starving.
+    // Near its end a track has no "future data" to report, which is not starving. A track that errors, or keeps
+    // the others waiting too long, is left to catch up on its own rather than freezing the whole playback.
     const nearEnd = m.el.ended || m.end - t < 0.5;
-    if (playing && !nearEnd && (m.el.readyState < 3 || m.el.seeking)) starved = true;
+    const loading = playing && !nearEnd && !m.el.error && (m.el.readyState < 3 || m.el.seeking);
+    if (!loading) m.waitingSince = 0;
+    else if (!m.waitingSince) m.waitingSince = performance.now();
+    if (loading && performance.now() - m.waitingSince < MAX_WAIT) starved = true;
   }
   // Hold the clock while anything that should be playing is still loading.
   if (playing && starved !== buffering) {
