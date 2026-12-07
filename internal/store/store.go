@@ -33,6 +33,8 @@ type Recording struct {
 	StartedAt time.Time  `json:"started_at"`
 	EndedAt   *time.Time `json:"ended_at"`
 	Error     string     `json:"error,omitempty"`
+	// ShareSecret, when set, lets anyone with /r/<secret> watch the recording.
+	ShareSecret string `json:"share_secret,omitempty"`
 }
 
 // Store wraps the database.
@@ -60,6 +62,8 @@ CREATE TABLE IF NOT EXISTS recordings (
 CREATE INDEX IF NOT EXISTS recordings_started ON recordings(started_at);
 `
 
+const recordingCols = `id, room_id, room_name, dir, started_at, ended_at, error, share_secret`
+
 // Open opens (and migrates) the database at path.
 func Open(path string) (*Store, error) {
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
@@ -70,7 +74,33 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("migrating: %w", err)
 	}
+	if err := addColumn(db, "recordings", "share_secret", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return nil, fmt.Errorf("migrating: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// addColumn adds a column to a table unless it is already there.
+func addColumn(db *sql.DB, table, column, decl string) error {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, decl))
+	return err
 }
 
 // Close closes the database.
@@ -170,7 +200,7 @@ func (s *Store) FinishInterruptedRecordings() error {
 
 // ListRecordings returns all recordings, newest first.
 func (s *Store) ListRecordings() ([]*Recording, error) {
-	rows, err := s.db.Query(`SELECT id, room_id, room_name, dir, started_at, ended_at, error FROM recordings ORDER BY started_at DESC`)
+	rows, err := s.db.Query(`SELECT ` + recordingCols + ` FROM recordings ORDER BY started_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +218,29 @@ func (s *Store) ListRecordings() ([]*Recording, error) {
 
 // GetRecording looks a recording up by id.
 func (s *Store) GetRecording(id string) (*Recording, error) {
-	return scanRecording(s.db.QueryRow(`SELECT id, room_id, room_name, dir, started_at, ended_at, error FROM recordings WHERE id = ?`, id))
+	return scanRecording(s.db.QueryRow(`SELECT `+recordingCols+` FROM recordings WHERE id = ?`, id))
+}
+
+// GetRecordingByShareSecret looks a shared recording up by its share secret.
+func (s *Store) GetRecordingByShareSecret(secret string) (*Recording, error) {
+	if secret == "" {
+		return nil, ErrNotFound
+	}
+	return scanRecording(s.db.QueryRow(`SELECT `+recordingCols+` FROM recordings WHERE share_secret = ?`, secret))
+}
+
+// ShareRecording gives a recording a share secret, keeping the existing one if it already has one.
+func (s *Store) ShareRecording(id string) (*Recording, error) {
+	if err := expectOne(s.db.Exec(`UPDATE recordings SET share_secret = ? WHERE id = ? AND share_secret = ''`,
+		RandomToken(16), id)); err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	return s.GetRecording(id)
+}
+
+// UnshareRecording revokes a recording's share link.
+func (s *Store) UnshareRecording(id string) error {
+	return expectOne(s.db.Exec(`UPDATE recordings SET share_secret = '' WHERE id = ?`, id))
 }
 
 // DeleteRecording deletes a recording's row. The caller removes its files.
@@ -217,7 +269,7 @@ func scanRecording(row scanner) (*Recording, error) {
 	var rec Recording
 	var started int64
 	var ended sql.NullInt64
-	if err := row.Scan(&rec.ID, &rec.RoomID, &rec.RoomName, &rec.Dir, &started, &ended, &rec.Error); err != nil {
+	if err := row.Scan(&rec.ID, &rec.RoomID, &rec.RoomName, &rec.Dir, &started, &ended, &rec.Error, &rec.ShareSecret); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}

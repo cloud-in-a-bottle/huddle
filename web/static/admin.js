@@ -96,6 +96,25 @@ function renderRooms(rooms) {
   }
 }
 
+function copyButton(input) {
+  const btn = h('button', { class: 'btn small', type: 'button', html: `${icons.copy} Copy`, onclick: async () => {
+    try { await navigator.clipboard.writeText(input.value); btn.textContent = 'Copied'; } catch { input.select(); }
+    setTimeout(() => { btn.innerHTML = `${icons.copy} Copy`; }, 1500);
+  } });
+  return btn;
+}
+
+function shareBox(rec) {
+  const link = h('input', { type: 'text', value: `${location.origin}/r/${rec.share_secret}`, readonly: true, 'aria-label': 'Share link', onfocus: (e) => e.target.select() });
+  return h('div', { class: 'share-box' },
+    link,
+    copyButton(link),
+    h('button', { class: 'btn small', type: 'button', onclick: guarded(async () => {
+      if (confirm('Stop sharing? The link stops working for everyone who has it.')) await api('DELETE', `/api/recordings/${rec.id}/share`);
+    }) }, 'Stop sharing'),
+  );
+}
+
 function renderRecordings(recs) {
   const box = $('recordings');
   box.replaceChildren();
@@ -114,12 +133,15 @@ function renderRecordings(recs) {
       h('div', { class: 'row' },
         h('span', { class: 'room-name grow' }, rec.room_name, h('span', { class: 'muted' }, ` · ${started.toLocaleString()}`)),
         status,
+        ended ? h('a', { class: 'btn small primary', href: `/recordings/${rec.id}`, target: '_blank', rel: 'noopener' }, 'Watch') : null,
+        ended && !rec.share_secret ? h('button', { class: 'btn small', type: 'button', onclick: guarded(() => api('POST', `/api/recordings/${rec.id}/share`)) }, 'Share link') : null,
         h('a', { class: 'btn small', href: `/recordings/${rec.id}/archive.zip` }, 'Download all'),
         h('a', { class: 'btn small', href: fileURL('manifest.json') }, 'manifest.json'),
         rec.active ? null : h('button', { class: 'btn small', type: 'button', onclick: guarded(async () => {
           if (confirm('Delete this recording and its files?')) await api('DELETE', `/api/recordings/${rec.id}`);
         }) }, 'Delete'),
       ),
+      rec.share_secret ? shareBox(rec) : null,
       rec.error ? h('p', { class: 'error' }, rec.error) : null,
       tracks.length ? h('ul', { class: 'tracks' }, tracks.map((t) => h('li', {},
         h('span', { class: 'grow' }, `${t.participant_name || t.participant_identity} · ${t.source.replace('_', ' ')}`),

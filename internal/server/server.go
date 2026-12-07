@@ -80,7 +80,8 @@ func New(o Options) (*Server, error) {
 
 // Handler returns the app's HTTP handler.
 //
-// Public routes (listed in the manifest's public_paths): /j/, /api/guest/, /rtc, /static/, /health.
+// Public routes (listed in the manifest's public_paths): /j/, /api/guest/, /rtc, /static/, and the recording share
+// routes /r/ and /api/shared/.
 // Everything else is owner-only: the router already refuses anonymous requests to it, and each owner handler
 // also checks the router's owner header as a second line of defense.
 func (s *Server) Handler() http.Handler {
@@ -90,6 +91,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /static/", http.StripPrefix("/static/", staticHandler(s.static)))
 	mux.HandleFunc("GET /j/{secret}", s.page("join.html"))
 	mux.HandleFunc("POST /api/guest/join", s.guestJoin)
+	mux.HandleFunc("GET /r/{secret}", s.page("viewer.html"))
+	mux.HandleFunc("GET /api/shared/{secret}", s.sharedView)
+	mux.HandleFunc("GET /r/{secret}/files/{file}", s.sharedFile)
 	mux.Handle("/rtc", s.lkProxy)
 	mux.Handle("/rtc/", s.lkProxy)
 
@@ -105,6 +109,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/rooms/{id}/recording", s.owner(s.setRecording))
 	mux.HandleFunc("GET /api/recordings", s.owner(s.listRecordings))
 	mux.HandleFunc("DELETE /api/recordings/{id}", s.owner(s.deleteRecording))
+	mux.HandleFunc("GET /recordings/{id}", s.owner(s.page("viewer.html")))
+	mux.HandleFunc("GET /api/recordings/{id}/view", s.owner(s.ownerView))
+	mux.HandleFunc("POST /api/recordings/{id}/share", s.owner(s.shareRecording))
+	mux.HandleFunc("DELETE /api/recordings/{id}/share", s.owner(s.unshareRecording))
 	mux.HandleFunc("GET /recordings/{id}/files/{file}", s.owner(s.recordingFile))
 	mux.HandleFunc("GET /recordings/{id}/archive.zip", s.owner(s.recordingZip))
 
@@ -551,6 +559,141 @@ func (s *Server) deleteRecording(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.DeleteRecording(rec.ID); err != nil {
+		serverError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- recording viewer and share links ---
+
+type viewTrack struct {
+	URL                 string `json:"url"`
+	ParticipantIdentity string `json:"participant_identity"`
+	ParticipantName     string `json:"participant_name"`
+	Kind                string `json:"kind"`
+	Source              string `json:"source"`
+	OffsetMs            int64  `json:"offset_ms"`
+	DurationMs          int64  `json:"duration_ms"`
+	Width               int    `json:"width,omitempty"`
+	Height              int    `json:"height,omitempty"`
+}
+
+type viewResponse struct {
+	RoomName    string      `json:"room_name"`
+	StartedAt   time.Time   `json:"started_at"`
+	DurationMs  int64       `json:"duration_ms"`
+	Tracks      []viewTrack `json:"tracks"`
+	DownloadURL string      `json:"download_url,omitempty"`
+}
+
+// buildView lists a finished recording's playable tracks, with file URLs under fileBase.
+func buildView(w http.ResponseWriter, rec *store.Recording, fileBase string) (*viewResponse, bool) {
+	if rec.EndedAt == nil {
+		httpError(w, http.StatusConflict, "this recording is still in progress")
+		return nil, false
+	}
+	m, err := recorder.ReadManifest(rec.Dir)
+	if err != nil {
+		httpError(w, http.StatusNotFound, "this recording's files are missing")
+		return nil, false
+	}
+	v := &viewResponse{RoomName: rec.RoomName, StartedAt: rec.StartedAt, Tracks: []viewTrack{}}
+	for _, t := range m.Tracks {
+		if t.Error != "" || t.DurationMs <= 0 {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(rec.Dir, t.File)); err != nil {
+			continue
+		}
+		v.Tracks = append(v.Tracks, viewTrack{
+			URL:                 fileBase + url.PathEscape(t.File),
+			ParticipantIdentity: t.ParticipantIdentity,
+			ParticipantName:     t.ParticipantName,
+			Kind:                t.Kind,
+			Source:              t.Source,
+			OffsetMs:            t.StartOffsetMs,
+			DurationMs:          t.DurationMs,
+			Width:               t.Width,
+			Height:              t.Height,
+		})
+		v.DurationMs = max(v.DurationMs, t.StartOffsetMs+t.DurationMs)
+	}
+	return v, true
+}
+
+func (s *Server) ownerView(w http.ResponseWriter, r *http.Request) {
+	rec, ok := s.loadRecording(w, r)
+	if !ok {
+		return
+	}
+	v, ok := buildView(w, rec, "/recordings/"+rec.ID+"/files/")
+	if !ok {
+		return
+	}
+	v.DownloadURL = "/recordings/" + rec.ID + "/archive.zip"
+	writeJSON(w, http.StatusOK, v)
+}
+
+func (s *Server) loadShared(w http.ResponseWriter, r *http.Request) (*store.Recording, bool) {
+	rec, err := s.store.GetRecordingByShareSecret(r.PathValue("secret"))
+	if errors.Is(err, store.ErrNotFound) {
+		httpError(w, http.StatusNotFound, "this link is not valid")
+		return nil, false
+	}
+	if err != nil {
+		serverError(w, err)
+		return nil, false
+	}
+	return rec, true
+}
+
+func (s *Server) sharedView(w http.ResponseWriter, r *http.Request) {
+	rec, ok := s.loadShared(w, r)
+	if !ok {
+		return
+	}
+	if v, ok := buildView(w, rec, "/r/"+url.PathEscape(rec.ShareSecret)+"/files/"); ok {
+		writeJSON(w, http.StatusOK, v)
+	}
+}
+
+// sharedFile serves a shared recording's track files (not its manifest, which holds participant identities).
+func (s *Server) sharedFile(w http.ResponseWriter, r *http.Request) {
+	rec, ok := s.loadShared(w, r)
+	if !ok {
+		return
+	}
+	name := r.PathValue("file")
+	for _, f := range recordingFiles(rec) {
+		if f == name && f != "manifest.json" {
+			w.Header().Set("Cache-Control", "private, max-age=3600")
+			http.ServeFile(w, r, filepath.Join(rec.Dir, f))
+			return
+		}
+	}
+	httpError(w, http.StatusNotFound, "no such file")
+}
+
+func (s *Server) shareRecording(w http.ResponseWriter, r *http.Request) {
+	rec, ok := s.loadRecording(w, r)
+	if !ok {
+		return
+	}
+	rec, err := s.store.ShareRecording(rec.ID)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"share_secret": rec.ShareSecret})
+}
+
+func (s *Server) unshareRecording(w http.ResponseWriter, r *http.Request) {
+	rec, ok := s.loadRecording(w, r)
+	if !ok {
+		return
+	}
+	if err := s.store.UnshareRecording(rec.ID); err != nil {
 		serverError(w, err)
 		return
 	}

@@ -63,7 +63,8 @@ exchanged over the signaling WebSocket, which runs over the router's HTTPS.
   LiveKit room-admin rights.
 - Join pages send `Referrer-Policy: no-referrer`, so the secret never leaks in a `Referer` header.
 
-Public paths (see `cloudinabottle.toml`): `/j`, `/api/guest`, `/rtc`, `/static`. Everything else (dashboard, room
+Public paths (see `cloudinabottle.toml`): `/j`, `/api/guest`, `/rtc`, `/static`, plus `/r` and `/api/shared` for
+recordings the owner chooses to share. Everything else (dashboard, room
 management, recordings) is owner-only: the router enforces it, and the app checks the router's owner header too.
 
 ## Recording
@@ -91,6 +92,23 @@ which says when its first frame arrived relative to the session start. Timestamp
 add the offset to place a track on the session timeline. Every publication gets its own file: if someone stops and
 restarts a screen share, that's two files. The manifest is rewritten atomically as tracks start and end, so it stays
 valid during a recording and after a crash.
+
+Each file is finalized when its track ends: it gets its Duration and a seek index (Cues), so browsers and tools can
+scrub through it. While recording, the recorder asks for a video keyframe every 10 seconds, since WebRTC senders
+otherwise only send one on request. Each keyframe becomes a seek point.
+
+### Watching and sharing
+
+**Watch** on the dashboard opens a viewer that plays every track of a recording together, without compositing
+anything on the server. One clock drives the session timeline, and each track's video or audio element follows it at
+that track's `start_offset_ms`. Drift is corrected with small playback-rate nudges, or a seek for big jumps. If any
+track is still loading, the clock waits for it. Screen shares take the stage while they are live, the way they do in
+a call. Space plays and pauses, the arrow keys skip 10s, and there are speed controls.
+
+**Share link** gives a recording a revocable 128-bit link, `https://huddle.<zone>/r/<secret>`. Anyone with it can
+watch in the browser without logging in. The link exposes only the track files and participants' display names, not
+`manifest.json` or the download-all zip. **Stop sharing** revokes it immediately. Deleting a recording also kills its
+link.
 
 Compositing examples:
 
@@ -134,5 +152,6 @@ internal/lkserver/   livekit-server config generation and process supervision
 internal/recorder/   per-track WebM recorder and manifest
 internal/server/     HTTP handlers, signaling proxy, LiveKit webhook (auto-record)
 internal/store/      SQLite: rooms, recordings
-web/static/          join page + call client (call.js), owner dashboard (admin.js); livekit-client is vendored at build time
+web/static/          join page + call client (call.js), owner dashboard (admin.js), recording viewer (viewer.js);
+                     livekit-client is vendored at build time
 ```

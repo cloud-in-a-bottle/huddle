@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>Recording · Huddle</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script type="module" src="/static/viewer.js"></script>
+</head>
+<body>
+  <section class="call viewer" id="viewer">
+    <div class="topbar">
+      <span class="title" id="title">Loading…</span>
+      <span class="muted" id="subtitle"></span>
+      <span class="spacer"></span>
+      <a class="btn small" id="download" hidden>Download files</a>
+    </div>
+    <div class="banner" id="banner" hidden></div>
+    <div class="main">
+      <div class="stage" id="stage">
+        <div class="focus" id="focus"></div>
+        <div class="grid" id="grid"></div>
+      </div>
+    </div>
+    <div class="player">
+      <button class="ctl" id="play" title="Play (space)" aria-label="Play"></button>
+      <span class="time" id="time">0:00</span>
+      <input type="range" id="seek" min="0" max="1000" step="1" value="0" aria-label="Seek">
+      <span class="time" id="total">0:00</span>
+      <select id="speed" aria-label="Playback speed">
+        <option value="1">1×</option>
+        <option value="1.25">1.25×</option>
+        <option value="1.5">1.5×</option>
+        <option value="2">2×</option>
+      </select>
+    </div>
+  </section>
+  <section class="ended" id="error" hidden>
+    <div>
+      <h1 id="error-title">Recording not available</h1>
+      <p class="muted" id="error-sub"></p>
+    </div>
+  </section>
+</body>
+</html>

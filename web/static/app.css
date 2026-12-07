@@ -197,3 +197,12 @@ label.field { display: block; margin: 12px 0 4px; color: var(--muted); font-size
 .tracks li .grow { flex: 1; min-width: 180px; }
 .muted { color: var(--muted); }
 .empty { color: var(--muted); padding: 12px 0; }
+
+/* ---------- recording viewer ---------- */
+.player { display: flex; align-items: center; gap: 12px; padding: 10px 16px 16px; }
+.player input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); }
+.player select { width: auto; }
+.player .time { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 14px; min-width: 3.2em; text-align: center; }
+.tile audio { display: none; }
+.share-box { display: flex; gap: 8px; margin-top: 10px; }
+.share-box input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }

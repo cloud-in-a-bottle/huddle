@@ -21,8 +21,10 @@ health_check = "/health"
 #   /api/guest     exchanges a room secret + display name for a short-lived LiveKit token
 #   /rtc           LiveKit signaling, which requires a valid LiveKit token
 #   /static        the client's JS and CSS (no data)
+#   /r/<secret>    recording viewer and track files, only for recordings the owner shared (128-bit secret, revocable)
+#   /api/shared    the shared recording's track list
 # The dashboard, room management and recordings stay owner-only.
-public_paths = ["/j", "/api/guest", "/rtc", "/static"]
+public_paths = ["/j", "/api/guest", "/rtc", "/static", "/r", "/api/shared"]
 
 [resources]
 memory_mb = 768

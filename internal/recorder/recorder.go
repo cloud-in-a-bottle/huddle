@@ -39,6 +39,9 @@ const (
 	emptyGrace = 60 * time.Second
 	// How long a recording started in an empty room waits for someone to join.
 	neverJoinedGrace = 5 * time.Minute
+	// How often the recorder asks video senders for a keyframe. Each keyframe becomes a seek point in the file;
+	// WebRTC senders otherwise only send one on request, so a still scene could go minutes without any.
+	keyframeInterval = 10 * time.Second
 	// Sample builder reorder windows, in packets.
 	maxVideoLate = 1000
 	maxAudioLate = 200
@@ -61,17 +64,19 @@ type Manifest struct {
 
 // ManifestTrack describes one track file.
 type ManifestTrack struct {
-	File                string     `json:"file"`
-	ParticipantIdentity string     `json:"participant_identity"`
-	ParticipantName     string     `json:"participant_name"`
-	TrackSID            string     `json:"track_sid"`
-	Kind                string     `json:"kind"`
-	Source              string     `json:"source"`
-	Codec               string     `json:"codec"`
-	Width               int        `json:"width,omitempty"`
-	Height              int        `json:"height,omitempty"`
-	StartedAt           *time.Time `json:"started_at,omitempty"`
-	EndedAt             *time.Time `json:"ended_at,omitempty"`
+	File                string `json:"file"`
+	ParticipantIdentity string `json:"participant_identity"`
+	ParticipantName     string `json:"participant_name"`
+	TrackSID            string `json:"track_sid"`
+	Kind                string `json:"kind"`
+	Source              string `json:"source"`
+	Codec               string `json:"codec"`
+	// Width and Height are the largest resolution seen. The stream starts on a low simulcast layer and steps up,
+	// and the WebM header records the first keyframe's size, so prefer these.
+	Width     int        `json:"width,omitempty"`
+	Height    int        `json:"height,omitempty"`
+	StartedAt *time.Time `json:"started_at,omitempty"`
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
 	// StartOffsetMs is when the first frame arrived, relative to the session's StartedAt. Every timestamp in the
 	// file is relative to that first frame, so adding this offset places the track on the session timeline.
 	StartOffsetMs int64  `json:"start_offset_ms"`
@@ -488,6 +493,10 @@ func (t *trackRecorder) run() {
 		}
 		sb.Push(pkt)
 		flush(false)
+		if t.meta.Kind == "video" && t.writer.started() && time.Since(lastPLI) > keyframeInterval {
+			lastPLI = time.Now()
+			t.pli()
+		}
 	}
 	flush(true)
 	if err := t.writer.close(); err != nil && writeErr == nil {
@@ -498,6 +507,7 @@ func (t *trackRecorder) run() {
 	s.mu.Lock()
 	t.meta.EndedAt = &now
 	t.meta.DurationMs = lastMs
+	t.meta.Width, t.meta.Height = t.writer.width, t.writer.height
 	if writeErr != nil {
 		t.meta.Error = writeErr.Error()
 	} else if !t.writer.started() {

@@ -5,6 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/at-wat/ebml-go"
+	"github.com/at-wat/ebml-go/webm"
 )
 
 // A VP8 keyframe header: frame tag (keyframe bit clear), start code, then 640x360.
@@ -95,5 +98,49 @@ func TestSafeName(t *testing.T) {
 		if got := safeName(in); got != want {
 			t.Errorf("safeName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestFinishedFileIsSeekable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v.webm")
+	w, err := newWebmWriter(path, "video/vp8", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 6 seconds at 30fps with a keyframe every second.
+	for i := 0; i < 180; i++ {
+		frame := vp8Inter
+		if i%30 == 0 {
+			frame = vp8Key
+		}
+		if err := w.write(frame, int64(i*33)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.close(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var doc struct {
+		Header  webm.EBMLHeader `ebml:"EBML"`
+		Segment webm.Segment    `ebml:"Segment"`
+	}
+	if err := ebml.Unmarshal(f, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if d := doc.Segment.Info.Duration; d < 5900 || d > 6000 {
+		t.Fatalf("duration %v ms, want about 5967", d)
+	}
+	// Keyframes come every 990ms; a cluster (and cue point) starts on the first keyframe at least 2s after the last.
+	var times []uint64
+	for _, c := range doc.Segment.Cues.CuePoint {
+		times = append(times, c.CueTime)
+	}
+	if len(times) != 2 || times[0] != 0 || times[1] != 2970 {
+		t.Fatalf("cue times %v, want [0 2970]", times)
 	}
 }
