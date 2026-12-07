@@ -109,6 +109,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/rooms/{id}/recording", s.owner(s.setRecording))
 	mux.HandleFunc("GET /api/recordings", s.owner(s.listRecordings))
 	mux.HandleFunc("DELETE /api/recordings/{id}", s.owner(s.deleteRecording))
+	mux.HandleFunc("GET /recordings", s.owner(s.page("recordings.html")))
 	mux.HandleFunc("GET /recordings/{id}", s.owner(s.page("viewer.html")))
 	mux.HandleFunc("GET /api/recordings/{id}/view", s.owner(s.ownerView))
 	mux.HandleFunc("POST /api/recordings/{id}/share", s.owner(s.shareRecording))

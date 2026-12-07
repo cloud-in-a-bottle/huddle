@@ -73,7 +73,7 @@ The recorder joins the room as a hidden participant over loopback and subscribes
 simulcast layer. It writes each track's encoded frames straight into a WebM file, with no decoding or re-encoding,
 so recording costs very little CPU.
 
-Start and stop from the dashboard or the host's in-call button, or tick **Record automatically** on a room to record
+Start and stop from the Rooms page or the host's in-call button, or tick **Record automatically** on a room to record
 whenever someone is in it. Everyone in the call sees a REC badge while recording. The join page also warns before
 joining when a room records. A recording stops by itself 60 seconds after the last participant leaves.
 
@@ -99,13 +99,16 @@ otherwise only send one on request. Each keyframe becomes a seek point.
 
 ### Watching and sharing
 
-**Watch** on the dashboard opens a viewer that plays every track of a recording together, without compositing
+The **Recordings** page lists every recording with three actions: Watch, Share and Delete. The raw files are still
+available for async processing (see the layout above, or `GET /recordings/<id>/archive.zip` as the owner).
+
+**Watch** opens a viewer that plays every track of a recording together, without compositing
 anything on the server. One clock drives the session timeline, and each track's video or audio element follows it at
 that track's `start_offset_ms`. Drift is corrected with small playback-rate nudges, or a seek for big jumps. If any
 track is still loading, the clock waits for it. Screen shares take the stage while they are live, the way they do in
 a call. Space plays and pauses, the arrow keys skip 10s, and there are speed controls.
 
-**Share link** gives a recording a revocable 128-bit link, `https://huddle.<zone>/r/<secret>`. Anyone with it can
+**Share** gives a recording a revocable 128-bit link, `https://huddle.<zone>/r/<secret>`. Anyone with it can
 watch in the browser without logging in. The link exposes only the track files and participants' display names, not
 `manifest.json` or the download-all zip. **Stop sharing** revokes it immediately. Deleting a recording also kills its
 link.
@@ -152,6 +155,7 @@ internal/lkserver/   livekit-server config generation and process supervision
 internal/recorder/   per-track WebM recorder and manifest
 internal/server/     HTTP handlers, signaling proxy, LiveKit webhook (auto-record)
 internal/store/      SQLite: rooms, recordings
-web/static/          join page + call client (call.js), owner dashboard (admin.js), recording viewer (viewer.js);
+web/static/          join page + call client (call.js), owner pages (admin.js for rooms, recordings.js),
+                     recording viewer (viewer.js), shared helpers (common.js);
                      livekit-client is vendored at build time
 ```
