@@ -339,7 +339,7 @@ func (s *Store) ListChat(roomID string, from, to time.Time) ([]*ChatMessage, err
 		upper = to.UnixMilli()
 	}
 	rows, err := s.db.Query(`SELECT id, room_id, identity, name, text, sent_at FROM chat_messages
-		WHERE room_id = ? AND sent_at >= ? AND sent_at <= ? ORDER BY sent_at, id`, roomID, from.UnixMilli(), upper)
+		WHERE room_id = ? AND sent_at >= ? AND sent_at <= ? ORDER BY sent_at, rowid`, roomID, from.UnixMilli(), upper)
 	if err != nil {
 		return nil, err
 	}
