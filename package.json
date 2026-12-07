@@ -1,0 +1,8 @@
+{
+  "name": "huddle-client",
+  "private": true,
+  "description": "Pins the livekit-client browser bundle; `just vendor` copies it into web/static/vendor.",
+  "dependencies": {
+    "livekit-client": "2.24.1"
+  }
+}

@@ -1,0 +1,138 @@
+# huddle
+
+Self-hosted video calls for Cloud in a Bottle, built on [LiveKit](https://livekit.io). The owner creates rooms and
+shares secret links; anyone with a link joins from the browser, with no account and no install. Calls can be recorded:
+each participant's audio, camera and screen share is saved as its own file, untouched, for compositing or
+transcoding later.
+
+## How it works
+
+One container, two processes:
+
+- **livekit-server** (the official static binary, supervised as a child process): the SFU. It forwards media and never
+  decodes it. Signaling and its API listen on loopback only.
+- **huddle** (Go): the owner dashboard and API, the public join page and token endpoint, a reverse proxy that carries
+  LiveKit signaling (`/rtc`) through the Cloud in a Bottle router, and the recorder.
+
+```
+browser ──https/wss──▶ CiaB router ──▶ huddle :8080 ──/rtc──▶ livekit-server 127.0.0.1:7880
+browser ◀──── WebRTC media, UDP (or ICE-TCP) :7881 ────▶ livekit-server
+```
+
+Media skips the router entirely. It goes straight to port 7881, which the manifest publishes over both UDP and TCP
+via `[[ports]]`. livekit-server finds the instance's public IP over STUN and also advertises its interface
+addresses.
+
+### Call quality
+
+Most of the difference from Jitsi comes from LiveKit's SFU (per-subscriber congestion control, simulcast layer
+switching, NACK/PLI handling, and fast ICE restarts on network changes). The client turns on the rest:
+
+- **VP8 simulcast** (180p/360p/720p): each viewer gets the layer their link can carry. A bad connection on one side
+  doesn't degrade everyone else.
+- **Adaptive stream**: a tile only downloads the resolution it is shown at. **Dynacast**: a sender stops encoding
+  layers nobody is watching.
+- **Opus with RED** (redundant audio) and DTX: audio survives packet loss that would otherwise cause dropouts.
+- **Automatic reconnection**: on a network switch (wifi to cellular), the client resumes the session and shows a
+  "reconnecting" banner rather than dropping you.
+- The pre-join tracks are published as is, so joining is instant and keeps the camera you picked.
+
+### Networks
+
+| Client network | Path | Quality |
+| --- | --- | --- |
+| Normal home / office / mobile | UDP to :7881 | Best |
+| UDP blocked, outbound TCP allowed | ICE-TCP to :7881 | Good; TCP head-of-line blocking under loss |
+| Only 443 allowed (strict corporate, some guest wifi) | **not supported** | |
+
+The last row would need TURN over TLS on port 443, but the router owns 443 and only routes HTTP. The fix belongs
+upstream: SNI-based TLS passthrough or termination in the router's Caddy for a `turn.` subdomain, forwarded to
+LiveKit's built-in TURN with `external_tls`. Configuring an external TURN provider as a fallback ICE server would
+also work.
+
+The media ports need no TLS certificates. WebRTC encrypts media with DTLS-SRTP, and the key fingerprints are
+exchanged over the signaling WebSocket, which runs over the router's HTTPS.
+
+## Rooms and links
+
+- Each room has a 128-bit secret; the join link is `https://huddle.<zone>/j/<secret>`. "New link" rotates the
+  secret. The old link stops working, and people already in the call stay connected.
+- `POST /api/guest/join` trades a valid secret and a display name for a LiveKit token valid for 2 hours. Connected
+  clients get refreshed tokens from LiveKit automatically.
+- If the owner opens a room link while logged in to the instance, they join as host: they get the record button and
+  LiveKit room-admin rights.
+- Join pages send `Referrer-Policy: no-referrer`, so the secret never leaks in a `Referer` header.
+
+Public paths (see `cloudinabottle.toml`): `/j`, `/api/guest`, `/rtc`, `/static`. Everything else (dashboard, room
+management, recordings) is owner-only: the router enforces it, and the app checks the router's owner header too.
+
+## Recording
+
+The recorder joins the room as a hidden participant over loopback and subscribes to every track at the highest
+simulcast layer. It writes each track's encoded frames straight into a WebM file, with no decoding or re-encoding,
+so recording costs very little CPU.
+
+Start and stop from the dashboard or the host's in-call button, or tick **Record automatically** on a room to record
+whenever someone is in it. Everyone in the call sees a REC badge while recording. The join page also warns before
+joining when a room records. A recording stops by itself 60 seconds after the last participant leaves.
+
+Files land in archive storage (`$BOTTLE_APP_ARCHIVE_DIR/recordings/<date>_<room>_<id>/`):
+
+```
+manifest.json
+001_guest-x1y2_microphone.webm     # Opus
+002_guest-x1y2_camera.webm         # VP8
+003_host-a9b8_screen_share.webm
+...
+```
+
+`manifest.json` lists every track: participant identity and name, source, codec, dimensions, and `start_offset_ms`,
+which says when its first frame arrived relative to the session start. Timestamps inside each file start at zero, so
+add the offset to place a track on the session timeline. Every publication gets its own file: if someone stops and
+restarts a screen share, that's two files. The manifest is rewritten atomically as tracks start and end, so it stays
+valid during a recording and after a crash.
+
+Compositing examples:
+
+```bash
+# One participant's camera + mic as a single file (offsets from manifest.json, in seconds)
+ffmpeg -itsoffset 0.412 -i 002_guest-x1y2_camera.webm -itsoffset 0.388 -i 001_guest-x1y2_microphone.webm \
+  -map 0:v -map 1:a -c copy alice.mkv
+
+# Mix everyone's audio into one track (adelay in ms; aresample fills DTX gaps)
+ffmpeg -i 001_a_microphone.webm -i 004_b_microphone.webm -filter_complex \
+  "[0:a]aresample=async=1,adelay=388:all=1[a0];[1:a]aresample=async=1,adelay=1210:all=1[a1];[a0][a1]amix=inputs=2:normalize=0" \
+  mixed.opus
+```
+
+The client publishes VP8 only, so every video file is VP8. H.264 would come from an unexpected client and isn't
+recorded; the manifest marks such a track with an error.
+
+## Development
+
+The app is Go; Python is only used for the integration tests.
+
+```bash
+just setup   # npm client bundle, uv test deps, pre-commit hooks, playwright chromium
+just build   # ./huddle
+just check   # gofmt, go vet, go test, ruff, mypy
+just test    # full integration suite under the openhost harness (slow; CI runs it on every push)
+```
+
+To run the binary outside a container, point `HUDDLE_LIVEKIT_BINARY` at a livekit-server binary. Other settings
+come from the standard `BOTTLE_*` env vars, plus `HUDDLE_HTTP_ADDR`, `HUDDLE_RTC_PORT` and `HUDDLE_LIVEKIT_PORT`.
+
+`tests/test_app.py` deploys the real image behind the real router. Two headless chromium participants with fake
+cameras join over WebRTC, the test checks each sees the other's video, records, and verifies four WebM files with the
+right participants and sources.
+
+### Layout
+
+```
+cmd/huddle/          entrypoint: config, supervisor, recorder, HTTP server, shutdown ordering
+internal/lkserver/   livekit-server config generation and process supervision
+internal/recorder/   per-track WebM recorder and manifest
+internal/server/     HTTP handlers, signaling proxy, LiveKit webhook (auto-record)
+internal/store/      SQLite: rooms, recordings
+web/static/          join page + call client (call.js), owner dashboard (admin.js); livekit-client is vendored at build time
+```

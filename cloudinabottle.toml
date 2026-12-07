@@ -1,0 +1,37 @@
+[app]
+name = "huddle"
+version = "0.1.0"
+description = "Video calls on LiveKit with secret join links and per-participant recording"
+
+[runtime.container]
+image = "Dockerfile"
+port = 8080
+
+# WebRTC media: one port for both UDP (preferred) and ICE-TCP (fallback for networks that block UDP).
+# host_port must equal container_port: livekit-server advertises the port it binds in its ICE candidates.
+[[ports]]
+label = "webrtc"
+container_port = 7881
+host_port = 7881
+
+[routing]
+health_check = "/health"
+# Guests are not instance owners, so the join flow is public. Each piece is gated on its own:
+#   /j/<secret>    join page (static; useless without a valid 128-bit room secret)
+#   /api/guest     exchanges a room secret + display name for a short-lived LiveKit token
+#   /rtc           LiveKit signaling, which requires a valid LiveKit token
+#   /static        the client's JS and CSS (no data)
+# The dashboard, room management and recordings stay owner-only.
+public_paths = ["/j", "/api/guest", "/rtc", "/static"]
+
+[resources]
+memory_mb = 768
+# Compiling the Go dependencies (pion, livekit protocol) needs more than the runtime does.
+build_memory_mb = 3072
+cpu_cores = 2
+
+[data]
+sqlite = ["main"]
+app_data = true
+# Recordings are bulky: keep them in archive storage.
+app_archive = true

@@ -1,0 +1,9 @@
+node_modules/
+web/static/vendor/
+dev-data/
+/huddle
+/livekit-server-bin
+.venv/
+__pycache__/
+.pytest_cache/
+test-results/

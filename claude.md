@@ -1,0 +1,9 @@
+- read README.md at the start of every session; it explains the architecture (livekit-server child process, Go front end, recorder).
+- this is a Cloud in a Bottle app; `cloudinabottle.toml` is the manifest. never use em dashes in anything you write.
+- the app is Go (`go build ./...`, `go vet ./...`, `go test ./...`); Python under `tests/` is only the integration suite, managed with uv.
+- `web/static/vendor/livekit-client.esm.mjs` is not committed: `just vendor` copies it from `node_modules` (pinned in package-lock.json). `go build` fails without it because the static dir is embedded.
+- the integration suite (`just test`) builds the image and runs it behind the real router under podman; it is slow, so let CI run it rather than running it locally.
+- `[[ports]]` host_port must equal container_port (7881): livekit-server advertises the port it binds in its ICE candidates, and openhost does not tell the app which host port it got.
+- public paths are deliberately narrow (`/j`, `/api/guest`, `/rtc`, `/static`). anything that widens them needs explicit confirmation from the user.
+- openhost quirk: the router decides an app is ready when `/` answers with any status below 500, not via `health_check`, which is why main.go holds the HTTP listener until livekit-server is healthy.
+- if openhost or the test harness behave differently from their docs, stop and mention it so it can be fixed upstream.

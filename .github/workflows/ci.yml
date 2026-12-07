@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Vendor the client bundle (embedded into the binary)
+        run: |
+          npm ci --no-audit --no-fund
+          mkdir -p web/static/vendor
+          cp node_modules/livekit-client/dist/livekit-client.esm.mjs web/static/vendor/
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - run: go vet ./...
+      - run: go test ./...
+
+  # Builds the Dockerfile and runs the app behind the real router; two headless chromium participants join a call and
+  # the recording is checked.
+  test:
+    uses: cloud-in-a-bottle/app-template/.github/workflows/app-test.yml@main

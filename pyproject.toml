@@ -1,0 +1,42 @@
+# Python is only used for the integration tests; the app itself is Go.
+[project]
+name = "huddle-tests"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "ruff",
+    "mypy",
+    "pre-commit",
+    "pytest>=8.0",
+    "pytest-playwright",
+    "playwright",
+    "httpx>=0.27",
+    # Builds the app's Dockerfile, runs it under podman with the mounts/env its
+    # cloudinabottle.toml declares, and fronts it with the real router.
+    "openhost[test-harness] @ git+https://github.com/cloud-in-a-bottle/cloud-in-a-bottle@main",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+addopts = "-v"
+
+[tool.ruff]
+line-length = 119
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "UP", "I", "PLC0415"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+force-single-line = true
+
+[tool.mypy]
+python_version = "3.12"
+files = ["tests"]
+strict = true
+ignore_missing_imports = true

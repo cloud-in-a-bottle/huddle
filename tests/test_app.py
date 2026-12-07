@@ -1,0 +1,158 @@
+import time
+from typing import Any
+
+import httpx
+from openhost_test_harness import OpenhostStack
+from playwright.sync_api import Browser
+from playwright.sync_api import Page
+from playwright.sync_api import expect
+
+
+def create_room(stack: OpenhostStack, name: str, auto_record: bool = False) -> dict[str, Any]:
+    r = stack.owner_session.post(f"{stack.url}/api/rooms", json={"name": name, "auto_record": auto_record})
+    assert r.status_code == 201, r.text
+    room: dict[str, Any] = r.json()
+    return room
+
+
+def test_health(stack: OpenhostStack) -> None:
+    r = httpx.get(f"{stack.app_url}/health")
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok"}
+
+
+def test_dashboard_and_api_are_owner_only(stack: OpenhostStack) -> None:
+    # Through the router, anonymous requests to private paths are bounced to login.
+    r = httpx.get(f"{stack.url}/", follow_redirects=False)
+    assert r.status_code in (302, 303, 307, 401, 403), r.status_code
+    r = httpx.post(f"{stack.url}/api/rooms", json={"name": "x"}, follow_redirects=False)
+    assert r.status_code != 201
+    # The app also checks the router's owner header itself.
+    assert httpx.get(f"{stack.app_url}/api/rooms").status_code == 403
+    # The owner gets the dashboard.
+    r = stack.owner_session.get(f"{stack.url}/")
+    assert r.status_code == 200
+    assert "Create room" in r.text
+
+
+def test_guest_link_flow(stack: OpenhostStack) -> None:
+    room = create_room(stack, "Link test")
+    url = f"{stack.url}/api/guest/join"
+
+    # Anonymous guests can preview and join with the secret.
+    r = httpx.post(url, json={"secret": room["secret"]})
+    assert r.status_code == 200
+    assert r.json()["room_name"] == "Link test"
+    assert r.json()["token"] == ""
+    r = httpx.post(url, json={"secret": room["secret"], "name": "Ada"})
+    assert r.status_code == 200
+    assert r.json()["token"]
+    assert r.json()["is_host"] is False
+
+    # The owner joins as host.
+    r = stack.owner_session.post(url, json={"secret": room["secret"], "name": "Owner"})
+    assert r.json()["is_host"] is True
+
+    # Wrong and rotated secrets are refused.
+    assert httpx.post(url, json={"secret": "nope", "name": "Eve"}).status_code == 404
+    rotated = stack.owner_session.post(f"{stack.url}/api/rooms/{room['id']}/rotate-link").json()
+    assert rotated["secret"] != room["secret"]
+    assert httpx.post(url, json={"secret": room["secret"], "name": "Ada"}).status_code == 404
+    assert httpx.post(url, json={"secret": rotated["secret"], "name": "Ada"}).status_code == 200
+
+    # The join page itself is public.
+    assert httpx.get(f"{stack.url}/j/{rotated['secret']}").status_code == 200
+
+
+def join(page: Page, link: str, name: str) -> None:
+    page.goto(link)
+    expect(page.locator("#join-btn")).to_be_enabled(timeout=15_000)
+    page.fill("#name", name)
+    page.click("#join-btn")
+    expect(page.locator("#call")).to_be_visible(timeout=20_000)
+
+
+def playing_videos(page: Page) -> int:
+    count: int = page.evaluate(
+        "[...document.querySelectorAll('.tile video')].filter(v => !v.hidden && v.videoWidth > 0 && !v.paused).length"
+    )
+    return count
+
+
+def wait_for(cond: Any, timeout: float, what: str) -> Any:
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        last = cond()
+        if last:
+            return last
+        time.sleep(0.5)
+    raise AssertionError(f"timed out waiting for {what} (last: {last!r})")
+
+
+def test_call_and_recording(stack: OpenhostStack, browser: Browser) -> None:
+    room = create_room(stack, "Call test")
+    link = f"{stack.url}/j/{room['secret']}"
+
+    alice = browser.new_context().new_page()
+    bob = browser.new_context().new_page()
+    join(alice, link, "Alice")
+    join(bob, link, "Bob")
+
+    # Media flows both ways over the WebRTC port: each sees their own and the other's video.
+    wait_for(lambda: playing_videos(alice) == 2, 30, "alice to see two videos")
+    wait_for(lambda: playing_videos(bob) == 2, 30, "bob to see two videos")
+
+    r = stack.owner_session.post(f"{stack.url}/api/rooms/{room['id']}/recording", json={"on": True})
+    assert r.status_code == 200, r.text
+    rec_id = r.json()["recording_id"]
+
+    # Everyone in the call is shown that it is being recorded.
+    expect(alice.locator("#rec-badge")).to_be_visible(timeout=10_000)
+    expect(bob.locator("#rec-badge")).to_be_visible(timeout=10_000)
+
+    def recording() -> dict[str, Any]:
+        recs = stack.owner_session.get(f"{stack.url}/api/recordings").json()
+        rec: dict[str, Any] = next(r for r in recs if r["id"] == rec_id)
+        return rec
+
+    # Two participants x (camera + microphone) = four track files, all receiving data.
+    def four_growing_tracks() -> bool:
+        rec = recording()
+        tracks = rec["manifest"]["tracks"] if rec["manifest"] else []
+        return len(tracks) == 4 and all(rec["sizes"].get(t["file"], 0) > 20_000 for t in tracks)
+
+    wait_for(four_growing_tracks, 40, "four recorded tracks")
+    time.sleep(3)
+
+    r = stack.owner_session.post(f"{stack.url}/api/rooms/{room['id']}/recording", json={"on": False})
+    assert r.status_code == 200
+    expect(alice.locator("#rec-badge")).to_be_hidden(timeout=10_000)
+
+    rec = recording()
+    assert rec["ended_at"] is not None
+    assert not rec["active"]
+    tracks = rec["manifest"]["tracks"]
+    assert sorted((t["participant_name"], t["source"]) for t in tracks) == [
+        ("Alice", "camera"),
+        ("Alice", "microphone"),
+        ("Bob", "camera"),
+        ("Bob", "microphone"),
+    ]
+    for t in tracks:
+        assert not t.get("error"), t
+        assert t["duration_ms"] > 3000, t
+        assert t["codec"] in ("video/vp8", "audio/opus"), t
+        f = stack.owner_session.get(f"{stack.url}/recordings/{rec_id}/files/{t['file']}")
+        assert f.status_code == 200
+        assert f.content[:4] == b"\x1a\x45\xdf\xa3", "not a WebM/EBML file"
+        if t["kind"] == "video":
+            assert t["width"] > 0 and t["height"] > 0, t
+
+    # Files are owner-only.
+    assert httpx.get(f"{stack.url}/recordings/{rec_id}/files/manifest.json", follow_redirects=False).status_code != 200
+
+    # Leaving updates the other side.
+    alice.click("#btn-leave")
+    expect(alice.locator("#ended")).to_be_visible()
+    wait_for(lambda: playing_videos(bob) == 1, 20, "bob to see alice leave")
