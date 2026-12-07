@@ -207,3 +207,9 @@ label.field { display: block; margin: 12px 0 4px; color: var(--muted); font-size
 .tile audio { display: none; }
 .share-box { display: flex; gap: 8px; margin-top: 10px; }
 .share-box input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.msg.seekable { cursor: pointer; border-radius: 8px; padding: 4px 6px; margin: -4px -6px; }
+.msg.seekable:hover { background: var(--panel-2); }
+.player .ctl { width: 44px; height: 44px; }
+@media (max-width: 760px) {
+  .viewer .side { inset: 48px 0 76px 0; }
+}

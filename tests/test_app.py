@@ -168,7 +168,14 @@ def test_call_and_recording(stack: OpenhostStack, browser: Browser) -> None:
     wait_for(lambda: playing_videos(bob) == 1, 20, "bob to see alice leave")
 
 
-def test_recording_viewer_and_share_link(stack: OpenhostStack, browser: Browser) -> None:
+def send_chat(page: Page, text: str) -> None:
+    if page.locator("#chat").is_hidden():
+        page.click("#btn-chat")
+    page.fill("#chat-input", text)
+    page.press("#chat-input", "Enter")
+
+
+def test_recording_viewer_chat_and_share_link(stack: OpenhostStack, browser: Browser) -> None:
     room = create_room(stack, "Viewer test")
     link = f"{stack.url}/j/{room['secret']}"
     alice = browser.new_context().new_page()
@@ -178,9 +185,31 @@ def test_recording_viewer_and_share_link(stack: OpenhostStack, browser: Browser)
     rec_id = stack.owner_session.post(f"{stack.url}/api/rooms/{room['id']}/recording", json={"on": True}).json()[
         "recording_id"
     ]
-    time.sleep(8)
+    time.sleep(2)
+    send_chat(alice, "hello from alice")
+    expect(alice.locator("#messages")).to_contain_text("hello from alice")
+
+    # Bob joins late and still sees what was said before he arrived.
+    bob = browser.new_context().new_page()
+    join(bob, link, "Bob")
+    bob.click("#btn-chat")
+    expect(bob.locator("#messages")).to_contain_text("hello from alice")
+    # Replies are relayed live.
+    send_chat(bob, "hi alice")
+    expect(alice.locator("#messages")).to_contain_text("hi alice")
+    expect(alice.locator("#messages .msg")).to_have_count(2)  # no duplicates of her own message
+
+    time.sleep(4)
     stack.owner_session.post(f"{stack.url}/api/rooms/{room['id']}/recording", json={"on": False})
     alice.click("#btn-leave")
+    bob.click("#btn-leave")
+
+    # Chat needs the chat token handed out at join; the LiveKit join token is not accepted for it.
+    assert httpx.get(f"{stack.url}/api/guest/chat").status_code == 401
+    join_token = httpx.post(f"{stack.url}/api/guest/join", json={"secret": room["secret"], "name": "Eve"}).json()[
+        "token"
+    ]
+    assert httpx.get(f"{stack.url}/api/guest/chat", headers={"X-Huddle-Chat-Token": join_token}).status_code == 401
 
     secret = stack.owner_session.post(f"{stack.url}/api/recordings/{rec_id}/share").json()["share_secret"]
     assert secret
@@ -190,11 +219,14 @@ def test_recording_viewer_and_share_link(stack: OpenhostStack, browser: Browser)
     # Anyone with the link can load the track list and the media, but not the manifest.
     view = httpx.get(f"{stack.url}/api/shared/{secret}").json()
     assert {t["source"] for t in view["tracks"]} == {"camera", "microphone"}
+    assert [(c["name"], c["text"]) for c in view["chat"]] == [("Alice", "hello from alice"), ("Bob", "hi alice")]
+    assert 0 < view["chat"][0]["offset_ms"] < view["chat"][1]["offset_ms"]
     assert "download_url" not in view
     for t in view["tracks"]:
         r = httpx.get(f"{stack.url}{t['url']}", headers={"Range": "bytes=0-3"})
         assert r.status_code == 206 and r.content == b"\x1a\x45\xdf\xa3"
     assert httpx.get(f"{stack.url}/r/{secret}/files/manifest.json").status_code == 404
+    assert httpx.get(f"{stack.url}/r/{secret}/files/chat.json").status_code == 404
 
     # The viewer plays it back in an anonymous browser, and the files are seekable.
     viewer = browser.new_context().new_page()
@@ -219,6 +251,9 @@ def test_recording_viewer_and_share_link(stack: OpenhostStack, browser: Browser)
         20,
         "seek to land near the end",
     )
+
+    # Chat replays alongside: by 80% of the way through, both messages are shown.
+    expect(viewer.locator("#messages .msg")).to_have_count(2)
 
     # Revoking the link cuts it off.
     assert stack.owner_session.delete(f"{stack.url}/api/recordings/{rec_id}/share").status_code == 204

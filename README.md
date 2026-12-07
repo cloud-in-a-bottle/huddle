@@ -67,6 +67,17 @@ Public paths (see `cloudinabottle.toml`): `/j`, `/api/guest`, `/rtc`, `/static`,
 recordings the owner chooses to share. Everything else (dashboard, room
 management, recordings) is owner-only: the router enforces it, and the app checks the router's owner header too.
 
+## Chat
+
+Chat goes through the server rather than peer to peer, so it can be kept. The server stores each message and relays it
+to the room as a LiveKit data packet. People who join late, or reload, get everything said so far in the call.
+Sending uses a chat-only credential issued at join; it can't join a room. A room's chat is deleted when its call ends
+(LiveKit's `room_finished`), with a 48-hour prune as a backstop. Messages are limited to 2000 characters and 20 per
+10 seconds per participant.
+
+While a recording runs, its chat is part of it: when the recording stops, the messages sent during it are written
+to `chat.json` in the recording folder, each with an `offset_ms` on the same timeline as the tracks.
+
 ## Recording
 
 The recorder joins the room as a hidden participant over loopback and subscribes to every track at the highest
@@ -81,6 +92,7 @@ Files land in archive storage (`$BOTTLE_APP_ARCHIVE_DIR/recordings/<date>_<room>
 
 ```
 manifest.json
+chat.json                          # messages sent while recording, with offsets
 001_guest-x1y2_microphone.webm     # Opus
 002_guest-x1y2_camera.webm         # VP8
 003_host-a9b8_screen_share.webm
@@ -106,11 +118,11 @@ available for async processing (see the layout above, or `GET /recordings/<id>/a
 anything on the server. One clock drives the session timeline, and each track's video or audio element follows it at
 that track's `start_offset_ms`. Drift is corrected with small playback-rate nudges, or a seek for big jumps. If any
 track is still loading, the clock waits for it. Screen shares take the stage while they are live, the way they do in
-a call. Space plays and pauses, the arrow keys skip 10s, and there are speed controls.
+a call. The chat panel replays messages as playback reaches them; click one to jump there. Space plays and pauses, the arrow keys skip 10s, and there are speed controls.
 
 **Share** gives a recording a revocable 128-bit link, `https://huddle.<zone>/r/<secret>`. Anyone with it can
-watch in the browser without logging in. The link exposes only the track files and participants' display names, not
-`manifest.json` or the download-all zip. **Stop sharing** revokes it immediately. Deleting a recording also kills its
+watch in the browser without logging in, chat included. The link exposes the track files plus display names and chat
+text, not `manifest.json`, `chat.json` (which hold participant identities) or the download-all zip. **Stop sharing** revokes it immediately. Deleting a recording also kills its
 link.
 
 Compositing examples:

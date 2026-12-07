@@ -97,3 +97,39 @@ func TestShareRecording(t *testing.T) {
 	}
 	s.Close()
 }
+
+func TestChat(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	start := time.Now().Add(-time.Second)
+	for _, text := range []string{"one", "two"} {
+		if err := s.AddChat(&ChatMessage{RoomID: "r_1", Identity: "g", Name: "Ada", Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.AddChat(&ChatMessage{RoomID: "r_2", Identity: "g", Name: "Bob", Text: "elsewhere"}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.ListChat("r_1", start, time.Time{})
+	if err != nil || len(msgs) != 2 || msgs[0].Text != "one" || msgs[1].Text != "two" {
+		t.Fatalf("list: %+v %v", msgs, err)
+	}
+	if msgs, _ := s.ListChat("r_1", time.Now().Add(time.Hour), time.Time{}); len(msgs) != 0 {
+		t.Fatal("time window not applied")
+	}
+	if err := s.DeleteChat("r_1"); err != nil {
+		t.Fatal(err)
+	}
+	if msgs, _ := s.ListChat("r_1", start, time.Time{}); len(msgs) != 0 {
+		t.Fatal("chat not deleted")
+	}
+	if err := s.PruneChat(time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if msgs, _ := s.ListChat("r_2", start, time.Time{}); len(msgs) != 0 {
+		t.Fatal("chat not pruned")
+	}
+}

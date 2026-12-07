@@ -37,6 +37,16 @@ type Recording struct {
 	ShareSecret string `json:"share_secret,omitempty"`
 }
 
+// ChatMessage is one chat message sent in a room's call.
+type ChatMessage struct {
+	ID       string    `json:"id"`
+	RoomID   string    `json:"-"`
+	Identity string    `json:"identity"`
+	Name     string    `json:"name"`
+	Text     string    `json:"text"`
+	SentAt   time.Time `json:"sent_at"`
+}
+
 // Store wraps the database.
 type Store struct {
 	db *sql.DB
@@ -60,6 +70,15 @@ CREATE TABLE IF NOT EXISTS recordings (
 	error TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS recordings_started ON recordings(started_at);
+CREATE TABLE IF NOT EXISTS chat_messages (
+	id TEXT PRIMARY KEY,
+	room_id TEXT NOT NULL,
+	identity TEXT NOT NULL,
+	name TEXT NOT NULL,
+	text TEXT NOT NULL,
+	sent_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_room_time ON chat_messages(room_id, sent_at);
 `
 
 const recordingCols = `id, room_id, room_name, dir, started_at, ended_at, error, share_secret`
@@ -302,4 +321,50 @@ func boolInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// AddChat stores a chat message, filling in its id and time.
+func (s *Store) AddChat(m *ChatMessage) error {
+	m.ID = "msg_" + RandomToken(9)
+	m.SentAt = time.Now().UTC()
+	_, err := s.db.Exec(`INSERT INTO chat_messages (id, room_id, identity, name, text, sent_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		m.ID, m.RoomID, m.Identity, m.Name, m.Text, m.SentAt.UnixMilli())
+	return err
+}
+
+// ListChat returns a room's messages sent in [from, to], oldest first. A zero to means no upper bound.
+func (s *Store) ListChat(roomID string, from, to time.Time) ([]*ChatMessage, error) {
+	upper := int64(1<<62 - 1)
+	if !to.IsZero() {
+		upper = to.UnixMilli()
+	}
+	rows, err := s.db.Query(`SELECT id, room_id, identity, name, text, sent_at FROM chat_messages
+		WHERE room_id = ? AND sent_at >= ? AND sent_at <= ? ORDER BY sent_at, id`, roomID, from.UnixMilli(), upper)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*ChatMessage{}
+	for rows.Next() {
+		var m ChatMessage
+		var sent int64
+		if err := rows.Scan(&m.ID, &m.RoomID, &m.Identity, &m.Name, &m.Text, &sent); err != nil {
+			return nil, err
+		}
+		m.SentAt = time.UnixMilli(sent).UTC()
+		out = append(out, &m)
+	}
+	return out, rows.Err()
+}
+
+// DeleteChat forgets a room's chat; called when its call ends.
+func (s *Store) DeleteChat(roomID string) error {
+	_, err := s.db.Exec(`DELETE FROM chat_messages WHERE room_id = ?`, roomID)
+	return err
+}
+
+// PruneChat deletes messages older than before, as a backstop for calls whose end was never seen.
+func (s *Store) PruneChat(before time.Time) error {
+	_, err := s.db.Exec(`DELETE FROM chat_messages WHERE sent_at < ?`, before.UnixMilli())
+	return err
 }

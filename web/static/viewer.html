@@ -22,12 +22,17 @@
         <div class="focus" id="focus"></div>
         <div class="grid" id="grid"></div>
       </div>
+      <aside class="side" id="chat" hidden>
+        <header>Chat <button class="btn small ghost" id="chat-close" aria-label="Close chat">✕</button></header>
+        <div class="messages" id="messages"></div>
+      </aside>
     </div>
     <div class="player">
       <button class="ctl" id="play" title="Play (space)" aria-label="Play"></button>
       <span class="time" id="time">0:00</span>
       <input type="range" id="seek" min="0" max="1000" step="1" value="0" aria-label="Seek">
       <span class="time" id="total">0:00</span>
+      <button class="ctl" id="btn-chat" title="Chat" aria-label="Chat" hidden></button>
       <select id="speed" aria-label="Playback speed">
         <option value="1">1×</option>
         <option value="1.25">1.25×</option>
