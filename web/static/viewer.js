@@ -15,6 +15,7 @@ const apiURL = shared
 
 const HARD_DRIFT = 0.3;  // seconds: beyond this, seek
 const SOFT_DRIFT = 0.04; // seconds: beyond this, adjust playbackRate
+const MAX_WAIT = 5000;   // ms: stop holding playback for a track that will not load
 
 let total = 0;           // seconds
 let media = [];          // {track, el, start, end, tile?}
@@ -25,6 +26,8 @@ let base = 0;            // clock value when last (re)started
 let baseAt = 0;          // performance.now() at that moment
 let scrubbing = false;
 let people = new Map(); // identity -> {name, tile}
+let chat = [];           // {offset_ms, name, text}, in send order
+let chatShown = -1;      // how many messages are currently revealed
 
 const clock = () => (playing && !buffering ? Math.min(total, base + ((performance.now() - baseAt) / 1000) * rate) : base);
 
@@ -75,6 +78,12 @@ async function load() {
     $('download').hidden = false;
   }
   if (!body.tracks.length) return fail('Nothing was recorded', 'This recording has no playable tracks.');
+
+  chat = [...(body.chat || [])].sort((a, b) => a.offset_ms - b.offset_ms);
+  if (chat.length) {
+    $('btn-chat').hidden = false;
+    $('chat').hidden = window.innerWidth < 760;
+  }
 
   // One tile per participant for their camera(s), one per screen share; audio elements are not shown.
   for (const t of body.tracks) {
@@ -169,9 +178,13 @@ function loop() {
       if (!m.el.paused) m.el.pause();
       if (Math.abs(m.el.currentTime - local) > SOFT_DRIFT && !m.el.seeking) m.el.currentTime = local;
     }
-    // Near its end a track has no "future data" to report, which is not starving.
+    // Near its end a track has no "future data" to report, which is not starving. A track that errors, or keeps
+    // the others waiting too long, is left to catch up on its own rather than freezing the whole playback.
     const nearEnd = m.el.ended || m.end - t < 0.5;
-    if (playing && !nearEnd && (m.el.readyState < 3 || m.el.seeking)) starved = true;
+    const loading = playing && !nearEnd && !m.el.error && (m.el.readyState < 3 || m.el.seeking);
+    if (!loading) m.waitingSince = 0;
+    else if (!m.waitingSince) m.waitingSince = performance.now();
+    if (loading && performance.now() - m.waitingSince < MAX_WAIT) starved = true;
   }
   // Hold the clock while anything that should be playing is still loading.
   if (playing && starved !== buffering) {
@@ -184,11 +197,47 @@ function loop() {
     p.tile.querySelector('.avatar').hidden = showing;
   }
   layout(t);
+  renderChat(t);
   if (!scrubbing) $('seek').value = total ? String(Math.round((t / total) * 1000)) : '0';
   $('time').textContent = fmt(t);
   $('banner').hidden = !(playing && buffering);
   $('banner').textContent = 'Loading…';
   requestAnimationFrame(loop);
+}
+
+// Reveal chat messages as playback reaches the moment they were sent.
+function renderChat(t) {
+  if (!chat.length) return;
+  let n = 0;
+  while (n < chat.length && chat[n].offset_ms <= t * 1000) n++;
+  if (n === chatShown) return;
+  const box = $('messages');
+  if (n < chatShown || chatShown < 0) {
+    box.replaceChildren();
+    chatShown = 0;
+  }
+  for (let i = chatShown; i < n; i++) box.append(chatMessage(chat[i]));
+  chatShown = n;
+  if (!n) box.append(Object.assign(document.createElement('p'), { className: 'muted', textContent: 'Messages appear here as they were sent.' }));
+  box.scrollTop = box.scrollHeight;
+  if ($('chat').hidden && n) {
+    $('btn-chat').innerHTML = `${icons.chat}<span class="dot"></span>`;
+  }
+}
+
+function chatMessage(m) {
+  const el = document.createElement('div');
+  el.className = 'msg seekable';
+  el.title = 'Jump to this moment';
+  const who = document.createElement('div');
+  who.className = 'who';
+  who.textContent = `${m.name} · ${fmt(m.offset_ms / 1000)}`;
+  const text = document.createElement('div');
+  text.className = 'text';
+  text.textContent = m.text;
+  el.append(who, text);
+  el.onclick = () => seek(m.offset_ms / 1000);
+  return el;
 }
 
 function play() {
@@ -220,6 +269,9 @@ function render() {
 }
 
 $('play').onclick = () => (playing ? pause() : play());
+$('btn-chat').innerHTML = icons.chat;
+$('btn-chat').onclick = () => { $('chat').hidden = !$('chat').hidden; $('btn-chat').innerHTML = icons.chat; lastLayoutKey = ''; };
+$('chat-close').onclick = () => { $('chat').hidden = true; lastLayoutKey = ''; };
 $('seek').oninput = (e) => { scrubbing = true; $('time').textContent = fmt((e.target.value / 1000) * total); };
 $('seek').onchange = (e) => { scrubbing = false; seek((e.target.value / 1000) * total); };
 $('speed').onchange = (e) => { setClock(clock()); rate = Number(e.target.value); };

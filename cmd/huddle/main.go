@@ -65,6 +65,20 @@ func run() error {
 	lkDone := make(chan struct{})
 	go func() { sup.Run(lkCtx); close(lkDone) }()
 
+	// Chat is deleted when a call ends; this catches calls whose end was missed (eg a restart mid-call).
+	go func() {
+		for {
+			if err := st.PruneChat(time.Now().Add(-48 * time.Hour)); err != nil {
+				slog.Error("pruning chat", "err", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Hour):
+			}
+		}
+	}()
+
 	rec := recorder.NewManager(cfg.LiveKitURL(), keys.APIKey, keys.APISecret, cfg.RecordingsDir, st)
 	srv, err := server.New(server.Options{
 		Store:          st,

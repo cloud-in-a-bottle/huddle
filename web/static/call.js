@@ -271,6 +271,7 @@ async function join(name) {
   readRecordingFlag();
   render();
   if (!room.canPlaybackAudio) $('btn-audio').hidden = false;
+  loadChatHistory();
 }
 
 function wireRoomEvents(r) {
@@ -295,11 +296,12 @@ function wireRoomEvents(r) {
     .on(RoomEvent.MediaDevicesError, (e) => banner(permissionMessage(e, 'device'), 6000))
     .on(RoomEvent.AudioPlaybackStatusChanged, () => { $('btn-audio').hidden = r.canPlaybackAudio; })
     .on(RoomEvent.Disconnected, (reason) => onDisconnected(reason));
-  r.registerTextStreamHandler('lk.chat', async (reader, participantInfo) => {
-    const text = await reader.readAll();
-    const p = r.getParticipantByIdentity(participantInfo.identity);
-    addMessage(p?.name || participantInfo.identity, text);
+  r.on(RoomEvent.DataReceived, (payload, _participant, _kind, topic) => {
+    if (topic !== 'huddle.chat') return;
+    try { addMessage(JSON.parse(new TextDecoder().decode(payload))); } catch { /* malformed */ }
   });
+  // Messages sent while the connection was down are in the history.
+  r.on(RoomEvent.Reconnected, () => loadChatHistory());
 }
 
 function attachAudio(track) {
@@ -520,27 +522,60 @@ $('chat-form').onsubmit = async (e) => {
   const text = $('chat-input').value.trim();
   if (!text) return;
   $('chat-input').value = '';
-  addMessage('You', text);
   try {
-    await room.localParticipant.sendText(text, { topic: 'lk.chat' });
+    const resp = await chatFetch('POST', { text });
+    addMessage(resp);
   } catch (err) {
+    $('chat-input').value = text;
     banner(`Message not sent: ${err.message || err}`, 5000);
   }
 };
 
-function addMessage(who, text) {
+// Chat goes through the server, which keeps the call's history (for late joiners) and relays each message to the
+// room as a data packet. Messages are deduplicated by id, since your own comes back both ways.
+const seenMessages = new Set();
+
+async function chatFetch(method, body) {
+  const resp = await fetch('/api/guest/chat', {
+    method,
+    headers: { 'X-Huddle-Chat-Token': info.chat_token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || resp.status);
+  return data;
+}
+
+async function loadChatHistory() {
+  try {
+    const msgs = await chatFetch('GET');
+    for (const m of msgs) addMessage(m);
+  } catch (err) {
+    console.warn('chat history unavailable', err);
+  }
+}
+
+function addMessage(m) {
+  if (!m || !m.id || seenMessages.has(m.id)) return;
+  seenMessages.add(m.id);
+  const mine = m.identity === info.identity;
+  const sent = new Date(m.sent_at);
   const el = document.createElement('div');
   el.className = 'msg';
+  el.dataset.sentAt = String(sent.getTime());
   const whoEl = document.createElement('div');
   whoEl.className = 'who';
-  whoEl.textContent = `${who} · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  whoEl.textContent = `${mine ? 'You' : m.name} · ${sent.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
   const textEl = document.createElement('div');
   textEl.className = 'text';
-  textEl.textContent = text;
+  textEl.textContent = m.text;
   el.append(whoEl, textEl);
-  $('messages').append(el);
-  $('messages').scrollTop = $('messages').scrollHeight;
-  if ($('chat').hidden && who !== 'You') {
+  // History can arrive after live messages; keep the list in send order.
+  const box = $('messages');
+  const after = [...box.children].find((c) => Number(c.dataset.sentAt) > sent.getTime());
+  box.insertBefore(el, after || null);
+  if (!after) box.scrollTop = box.scrollHeight;
+  if ($('chat').hidden && !mine) {
     $('btn-chat')._unread = true;
     renderControls();
   }

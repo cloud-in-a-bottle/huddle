@@ -40,6 +40,7 @@ type Server struct {
 	lkHealthy     func() bool
 	static        fs.FS
 	lkProxy       *httputil.ReverseProxy
+	chatLimiter   rateLimiter
 }
 
 // Options configures a Server.
@@ -91,6 +92,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /static/", http.StripPrefix("/static/", staticHandler(s.static)))
 	mux.HandleFunc("GET /j/{secret}", s.page("join.html"))
 	mux.HandleFunc("POST /api/guest/join", s.guestJoin)
+	mux.HandleFunc("GET /api/guest/chat", s.chatHistory)
+	mux.HandleFunc("POST /api/guest/chat", s.chatSend)
 	mux.HandleFunc("GET /r/{secret}", s.page("viewer.html"))
 	mux.HandleFunc("GET /api/shared/{secret}", s.sharedView)
 	mux.HandleFunc("GET /r/{secret}/files/{file}", s.sharedFile)
@@ -187,6 +190,7 @@ type joinRequest struct {
 
 type joinResponse struct {
 	Token      string `json:"token"`
+	ChatToken  string `json:"chat_token,omitempty"`
 	RoomID     string `json:"room_id"`
 	RoomName   string `json:"room_name"`
 	Identity   string `json:"identity"`
@@ -249,6 +253,11 @@ func (s *Server) guestJoin(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
+	resp.ChatToken, err = s.chatToken(room.ID, resp.Identity, name)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -275,7 +284,13 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	case webhook.EventRoomFinished:
-		go s.recorder.Stop(roomID)
+		go func() {
+			// The recorder copies the chat into the recording when it stops, so stop it first.
+			s.recorder.Stop(roomID)
+			if err := s.store.DeleteChat(roomID); err != nil {
+				slog.Error("clearing chat", "room", roomID, "err", err)
+			}
+		}()
 	}
 }
 
@@ -382,6 +397,9 @@ func (s *Server) deleteRoom(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	// End the call for anyone still in it; an error just means the room was not active.
 	_, _ = s.roomClient.DeleteRoom(ctx, &livekit.DeleteRoomRequest{Room: room.ID})
+	if err := s.store.DeleteChat(room.ID); err != nil {
+		slog.Error("clearing chat", "room", room.ID, "err", err)
+	}
 	if err := s.store.DeleteRoom(room.ID); err != nil {
 		serverError(w, err)
 		return
@@ -487,6 +505,9 @@ func (s *Server) loadRecording(w http.ResponseWriter, r *http.Request) (*store.R
 // recordingFiles lists the files that belong to a recording: its manifest plus every track file that exists.
 func recordingFiles(rec *store.Recording) []string {
 	files := []string{"manifest.json"}
+	if _, err := os.Stat(filepath.Join(rec.Dir, recorder.ChatFile)); err == nil {
+		files = append(files, recorder.ChatFile)
+	}
 	if m, err := recorder.ReadManifest(rec.Dir); err == nil {
 		for _, t := range m.Tracks {
 			if _, err := os.Stat(filepath.Join(rec.Dir, t.File)); err == nil {
@@ -585,7 +606,14 @@ type viewResponse struct {
 	StartedAt   time.Time   `json:"started_at"`
 	DurationMs  int64       `json:"duration_ms"`
 	Tracks      []viewTrack `json:"tracks"`
+	Chat        []viewChat  `json:"chat"`
 	DownloadURL string      `json:"download_url,omitempty"`
+}
+
+type viewChat struct {
+	OffsetMs int64  `json:"offset_ms"`
+	Name     string `json:"name"`
+	Text     string `json:"text"`
 }
 
 // buildView lists a finished recording's playable tracks, with file URLs under fileBase.
@@ -600,6 +628,10 @@ func buildView(w http.ResponseWriter, rec *store.Recording, fileBase string) (*v
 		return nil, false
 	}
 	v := &viewResponse{RoomName: rec.RoomName, StartedAt: rec.StartedAt, Tracks: []viewTrack{}}
+	v.Chat = []viewChat{}
+	for _, c := range recorder.ReadChat(rec.Dir) {
+		v.Chat = append(v.Chat, viewChat{OffsetMs: c.OffsetMs, Name: c.ParticipantName, Text: c.Text})
+	}
 	for _, t := range m.Tracks {
 		if t.Error != "" || t.DurationMs <= 0 {
 			continue
@@ -659,7 +691,8 @@ func (s *Server) sharedView(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sharedFile serves a shared recording's track files (not its manifest, which holds participant identities).
+// sharedFile serves a shared recording's media files only (not manifest.json or chat.json, which hold participant
+// identities; the shared view already carries display names and chat).
 func (s *Server) sharedFile(w http.ResponseWriter, r *http.Request) {
 	rec, ok := s.loadShared(w, r)
 	if !ok {
@@ -667,7 +700,7 @@ func (s *Server) sharedFile(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("file")
 	for _, f := range recordingFiles(rec) {
-		if f == name && f != "manifest.json" {
+		if f == name && strings.HasSuffix(f, ".webm") {
 			w.Header().Set("Cache-Control", "private, max-age=3600")
 			http.ServeFile(w, r, filepath.Join(rec.Dir, f))
 			return

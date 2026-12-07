@@ -349,6 +349,7 @@ func (s *session) stop(errMsg string) {
 		s.manifest.EndedAt = &now
 		s.mu.Unlock()
 		s.writeManifest()
+		s.writeChat(now)
 		if err := s.mgr.store.FinishRecording(s.rec.ID, now, errMsg); err != nil {
 			slog.Error("finishing recording", "err", err)
 		}
@@ -381,6 +382,58 @@ func (s *session) writeManifest() {
 	if err := os.Rename(tmp, path); err != nil {
 		slog.Error("writing manifest", "err", err)
 	}
+}
+
+// ChatEntry is one chat message in a recording's chat.json.
+type ChatEntry struct {
+	// OffsetMs is when the message was sent, relative to the recording's start (manifest.json started_at).
+	OffsetMs            int64     `json:"offset_ms"`
+	SentAt              time.Time `json:"sent_at"`
+	ParticipantIdentity string    `json:"participant_identity"`
+	ParticipantName     string    `json:"participant_name"`
+	Text                string    `json:"text"`
+}
+
+// writeChat saves the chat sent while the recording ran to chat.json.
+func (s *session) writeChat(end time.Time) {
+	msgs, err := s.mgr.store.ListChat(s.rec.RoomID, s.rec.StartedAt, end)
+	if err != nil {
+		slog.Error("reading chat for recording", "err", err)
+		return
+	}
+	entries := make([]ChatEntry, 0, len(msgs))
+	for _, m := range msgs {
+		entries = append(entries, ChatEntry{
+			OffsetMs:            m.SentAt.Sub(s.rec.StartedAt).Milliseconds(),
+			SentAt:              m.SentAt,
+			ParticipantIdentity: m.Identity,
+			ParticipantName:     m.Name,
+			Text:                m.Text,
+		})
+	}
+	b, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(s.rec.Dir, ChatFile), b, 0o640); err != nil {
+		slog.Error("writing chat for recording", "err", err)
+	}
+}
+
+// ChatFile is the name of a recording's chat log.
+const ChatFile = "chat.json"
+
+// ReadChat reads a recording's chat log; a recording without one has no chat.
+func ReadChat(dir string) []ChatEntry {
+	b, err := os.ReadFile(filepath.Join(dir, ChatFile))
+	if err != nil {
+		return []ChatEntry{}
+	}
+	var entries []ChatEntry
+	if json.Unmarshal(b, &entries) != nil || entries == nil {
+		return []ChatEntry{}
+	}
+	return entries
 }
 
 // ReadManifest reads a recording's manifest.
