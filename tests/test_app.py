@@ -149,6 +149,12 @@ def test_call_and_recording(stack: OpenhostStack, browser: Browser) -> None:
         if t["kind"] == "video":
             assert t["width"] > 0 and t["height"] > 0, t
 
+    # The owner's viewer API lists every playable track on one timeline.
+    view = stack.owner_session.get(f"{stack.url}/api/recordings/{rec_id}/view").json()
+    assert len(view["tracks"]) == 4
+    assert view["duration_ms"] >= max(t["offset_ms"] + t["duration_ms"] for t in view["tracks"])
+    assert httpx.get(f"{stack.url}/api/recordings/{rec_id}/view", follow_redirects=False).status_code != 200
+
     # Files are owner-only.
     assert httpx.get(f"{stack.url}/recordings/{rec_id}/files/manifest.json", follow_redirects=False).status_code != 200
 
@@ -156,3 +162,61 @@ def test_call_and_recording(stack: OpenhostStack, browser: Browser) -> None:
     alice.click("#btn-leave")
     expect(alice.locator("#ended")).to_be_visible()
     wait_for(lambda: playing_videos(bob) == 1, 20, "bob to see alice leave")
+
+
+def test_recording_viewer_and_share_link(stack: OpenhostStack, browser: Browser) -> None:
+    room = create_room(stack, "Viewer test")
+    link = f"{stack.url}/j/{room['secret']}"
+    alice = browser.new_context().new_page()
+    join(alice, link, "Alice")
+    wait_for(lambda: playing_videos(alice) == 1, 30, "alice's own video")
+
+    rec_id = stack.owner_session.post(f"{stack.url}/api/rooms/{room['id']}/recording", json={"on": True}).json()[
+        "recording_id"
+    ]
+    time.sleep(8)
+    stack.owner_session.post(f"{stack.url}/api/rooms/{room['id']}/recording", json={"on": False})
+    alice.click("#btn-leave")
+
+    secret = stack.owner_session.post(f"{stack.url}/api/recordings/{rec_id}/share").json()["share_secret"]
+    assert secret
+    # Sharing again keeps the same link.
+    assert stack.owner_session.post(f"{stack.url}/api/recordings/{rec_id}/share").json()["share_secret"] == secret
+
+    # Anyone with the link can load the track list and the media, but not the manifest.
+    view = httpx.get(f"{stack.url}/api/shared/{secret}").json()
+    assert {t["source"] for t in view["tracks"]} == {"camera", "microphone"}
+    assert "download_url" not in view
+    for t in view["tracks"]:
+        r = httpx.get(f"{stack.url}{t['url']}", headers={"Range": "bytes=0-3"})
+        assert r.status_code == 206 and r.content == b"\x1a\x45\xdf\xa3"
+    assert httpx.get(f"{stack.url}/r/{secret}/files/manifest.json").status_code == 404
+
+    # The viewer plays it back in an anonymous browser, and the files are seekable.
+    viewer = browser.new_context().new_page()
+    viewer.goto(f"{stack.url}/r/{secret}")
+    expect(viewer.locator("#title")).to_have_text("Viewer test")
+    viewer.click("#play")
+    wait_for(
+        lambda: viewer.evaluate("[...document.querySelectorAll('video')].some(v => !v.hidden && v.currentTime > 1)"),
+        20,
+        "playback to advance",
+    )
+    duration = viewer.evaluate("Math.max(...[...document.querySelectorAll('video')].map(v => v.duration))")
+    assert 4 < duration < 60, f"video duration {duration} (a missing Duration element shows as Infinity or ~0)"
+    viewer.evaluate(
+        "s => { const el = document.getElementById('seek'); el.value = '800'; el.dispatchEvent(new Event('change')); }",
+        None,
+    )
+    wait_for(
+        lambda: viewer.evaluate(
+            "[...document.querySelectorAll('video')].some(v => !v.hidden && v.currentTime > v.duration * 0.6)"
+        ),
+        20,
+        "seek to land near the end",
+    )
+
+    # Revoking the link cuts it off.
+    assert stack.owner_session.delete(f"{stack.url}/api/recordings/{rec_id}/share").status_code == 204
+    assert httpx.get(f"{stack.url}/api/shared/{secret}").status_code == 404
+    assert httpx.get(f"{stack.url}{view['tracks'][0]['url']}").status_code == 404

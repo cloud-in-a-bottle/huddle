@@ -7,14 +7,21 @@ import (
 	"os"
 	"strings"
 
+	"github.com/at-wat/ebml-go/mkvcore"
 	"github.com/at-wat/ebml-go/webm"
 )
+
+// cuesReserved is the space set aside at the front of each file for the seek index. A cue point takes about
+// 20 bytes, so this indexes roughly 3000 clusters (8+ hours of video at one keyframe every 10s); a longer file
+// keeps a downsampled index.
+const cuesReserved = 64 * 1024
 
 // errWaitingForKeyframe means a video frame arrived before the first keyframe and was skipped.
 var errWaitingForKeyframe = errors.New("waiting for keyframe")
 
 // webmWriter writes one encoded track (VP8, VP9 or Opus) to a WebM file without re-encoding.
 // The file header needs the video dimensions, which come from the first keyframe, so the file is created lazily.
+// On close the file gets a seek index (Cues) and its Duration, so browsers can scrub through it.
 type webmWriter struct {
 	path     string
 	mime     string
@@ -45,10 +52,12 @@ func (w *webmWriter) write(frame []byte, tsMs int64) error {
 	if w.isVideo() {
 		var width, height int
 		keyframe, width, height = parseVideoKeyframe(w.mime, frame)
-		if w.block == nil {
-			if !keyframe {
-				return errWaitingForKeyframe
-			}
+		if w.block == nil && !keyframe {
+			return errWaitingForKeyframe
+		}
+		// The SFU starts a subscriber on a low simulcast layer and steps up, so the resolution grows over the first
+		// seconds. Track the largest seen; the file header keeps the first keyframe's (decoders use the bitstream's).
+		if keyframe && width*height > w.width*w.height {
 			w.width, w.height = width, height
 		}
 	}
@@ -93,7 +102,19 @@ func (w *webmWriter) open() error {
 			Video: &webm.Video{PixelWidth: uint64(width), PixelHeight: uint64(height)},
 		}
 	}
-	ws, err := webm.NewSimpleBlockWriter(f, []webm.TrackEntry{entry})
+	// New clusters start on a keyframe (video) or every few seconds (audio, where every frame is one), and each
+	// cluster gets a cue point, so seeking always lands somewhere decodable.
+	minCluster := int64(2000)
+	if !w.isVideo() {
+		minCluster = 5000
+	}
+	info := &webm.Info{TimecodeScale: 1000000, MuxingApp: "huddle", WritingApp: "huddle"}
+	ws, err := webm.NewSimpleBlockWriter(f, []webm.TrackEntry{entry},
+		mkvcore.WithSegmentInfo(info),
+		mkvcore.WithSeekHead(true),
+		mkvcore.WithCues(cuesReserved),
+		mkvcore.WithMinMaxClusterDuration(1, minCluster, 0x7FFF),
+	)
 	if err != nil {
 		_ = f.Close()
 		return err

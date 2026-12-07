@@ -58,3 +58,42 @@ func TestInterruptedRecordings(t *testing.T) {
 		t.Fatalf("not finished: %+v %v", got, err)
 	}
 }
+
+func TestShareRecording(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &Recording{ID: "rec_1", RoomID: "r_1", RoomName: "x", Dir: "/tmp/x", StartedAt: time.Now()}
+	if err := s.CreateRecording(rec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetRecordingByShareSecret(""); !errors.Is(err, ErrNotFound) {
+		t.Fatal("empty secret must not match unshared recordings")
+	}
+	shared, err := s.ShareRecording("rec_1")
+	if err != nil || len(shared.ShareSecret) < 22 {
+		t.Fatalf("share: %+v %v", shared, err)
+	}
+	again, _ := s.ShareRecording("rec_1")
+	if again.ShareSecret != shared.ShareSecret {
+		t.Fatal("sharing twice should keep the same link")
+	}
+	if got, err := s.GetRecordingByShareSecret(shared.ShareSecret); err != nil || got.ID != "rec_1" {
+		t.Fatalf("lookup: %+v %v", got, err)
+	}
+	if err := s.UnshareRecording("rec_1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetRecordingByShareSecret(shared.ShareSecret); !errors.Is(err, ErrNotFound) {
+		t.Fatal("revoked link still works")
+	}
+	// Reopening an existing database is a no-op migration.
+	s.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+}
